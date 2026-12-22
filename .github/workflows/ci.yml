@@ -41,8 +41,9 @@ jobs:
         include:
           - os: ubuntu-latest
             name: test (ubuntu-latest)
-          - os: macos-latest
-            name: test (macos-latest)
+          # apexradius fork: no macOS row. Hosted arm64 Mac runners are never
+          # acquired for this fork and Intel ones are ~4x too slow, so the
+          # full suite runs on an arm64 Mac before each release (FORK.md).
           - os: windows-latest
             name: test (windows-core)
             shard: core
