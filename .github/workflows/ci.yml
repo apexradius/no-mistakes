@@ -42,9 +42,10 @@ jobs:
           - os: ubuntu-latest
             name: test (ubuntu-latest)
           # apexradius fork: macos-latest (arm64) runners are never acquired
-          # for this fork; the Intel label has hosted capacity.
-          - os: macos-15-intel
-            name: test (macos-intel)
+          # for this fork, so the job runs on the Intel label instead.
+          - os: macos-latest
+            runner: macos-15-intel
+            name: test (macos-latest)
           - os: windows-latest
             name: test (windows-core)
             shard: core
@@ -95,7 +96,7 @@ jobs:
             name: test (windows-gate-3)
             shard: gate
             gate_skip: '^Test([A-I]|ReconcileStale)'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     # Sized for each Windows shard, which still sets the floor: git.exe plus
     # Defender tax makes git-backed packages ~10x their Linux time (see the
     # Defender note below). A single Windows `./...` job compiled every binary
