@@ -12,9 +12,10 @@ func TestCIWorkflowRunsTestsOnAllSupportedDesktopPlatforms(t *testing.T) {
 		got[row["os"]]++
 	}
 
+	// apexradius fork: macOS is tested on a local arm64 Mac before each
+	// release instead of in hosted CI (see FORK.md).
 	want := map[string]int{
 		"ubuntu-latest":  1,
-		"macos-latest":   1,
 		"windows-latest": 12,
 	}
 	if len(got) != len(want) {
