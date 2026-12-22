@@ -41,8 +41,10 @@ jobs:
         include:
           - os: ubuntu-latest
             name: test (ubuntu-latest)
-          - os: macos-latest
-            name: test (macos-latest)
+          # apexradius fork: macos-latest (arm64) runners are never acquired
+          # for this fork; the Intel label has hosted capacity.
+          - os: macos-15-intel
+            name: test (macos-intel)
           - os: windows-latest
             name: test (windows-core)
             shard: core
