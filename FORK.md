@@ -14,5 +14,5 @@ Fork of [kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes) (M
 1. Merge the upstream changes you want, then wait for green CI (Linux and Windows).
 2. On an arm64 Mac, run the full suite in an isolated home and require a pass:
    `env HOME="$(mktemp -d)" NO_MISTAKES_TELEMETRY=off go test -race -timeout=15m ./...`
-3. Dispatch `apex-release.yml` with the commit to ship.
+3. Tag the commit to ship as `v<manifest version>-apex.<n>` and push the tag yourself. The workflow token can't create tags on upstream commits. Then dispatch `apex-release.yml` with `tag=<that tag>`.
 4. Verify the release checksums, then install the pinned version.
