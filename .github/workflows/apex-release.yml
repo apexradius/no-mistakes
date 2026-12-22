@@ -8,15 +8,19 @@ name: apex-release
 # The apexradius org blocks actions/upload-artifact, so build jobs upload
 # straight to a draft release and the publish job reads the assets back.
 #
-# Tag format: v<upstream manifest version>-apex.<run number>
+# The release tag must be pushed by a maintainer first: GITHUB_TOKEN cannot
+# create a ref on a commit whose workflow files differ from the default
+# branch (it lacks the workflows permission), which is the normal case for
+# a release cut from an upstream commit.
+#
+# Tag format: v<upstream manifest version>-apex.<n>, e.g. v1.106.1-apex.1
 
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: Commit, branch or tag to build
+      tag:
+        description: Existing tag to build, e.g. v1.106.1-apex.1
         required: true
-        default: main
 
 permissions:
   contents: write
@@ -34,18 +38,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
+          ref: refs/tags/${{ inputs.tag }}
 
       - id: meta
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          SHA="$(git rev-parse HEAD)"
-          BASE="$(jq -r '."."' .release-please-manifest.json)"
-          if ! [[ "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::unexpected manifest version '$BASE'" >&2
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-apex\.[0-9]+$ ]]; then
+            echo "::error::tag '$TAG' does not match v<x.y.z>-apex.<n>" >&2
             exit 1
           fi
-          TAG="v${BASE}-apex.${GITHUB_RUN_NUMBER}"
+          BASE="$(jq -r '."."' .release-please-manifest.json)"
+          if [ "${BASH_REMATCH[1]}" != "$BASE" ]; then
+            echo "::error::tag version ${BASH_REMATCH[1]} does not match manifest version $BASE" >&2
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -56,7 +65,7 @@ jobs:
           SHA: ${{ steps.meta.outputs.sha }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" --draft --target "$SHA" --title "$TAG" \
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" \
             --notes "Fork build of ${SHA}. Unsigned; no telemetry endpoint compiled in. Verify with checksums.txt."
 
   build:
