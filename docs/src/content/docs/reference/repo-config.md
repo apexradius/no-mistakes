@@ -833,7 +833,11 @@ A protected-path refusal always requires an explicit response, including under A
 
 For CI, that explicit fix finishes the retained repair before normal monitoring can report `checks-passed`, even if forge checks turned green while parked or the response selects only an added finding. It uses the existing [repair revalidation policy](#cirevalidate_repairs), including mandatory revalidation from Review for a rebased conflict repair, and the existing publication guards. If the retained repair cannot finish, the refusal remains available for another explicit fix response.
 
-This is a staging guard, not an agent filesystem sandbox or a check on semantic intent. It does not inspect changes already committed by the author or an agent, and it does not infer whether an unprotected edit belongs to a finding. With an empty list, automatic staging keeps its existing behavior. `ignore_patterns` only filters checks and does not prevent staging.
+This is a staging guard, not an agent filesystem sandbox or a check on semantic intent. It does not inspect changes already committed by the author or an agent, and it does not infer whether an unprotected edit belongs to a finding. With an empty list, no path is protected. `ignore_patterns` only filters checks and does not prevent staging.
+
+#### Large new files
+
+Pipeline commits never add a new file over 50 MiB, with or without `protected_paths`. The step parks with the same refusal and response rules as a protected path, naming the file and its size. The check covers files waiting to be staged and commits a fix agent made itself, including a file it added and later deleted. Files already tracked, ignored files, files stored through Git LFS, and commits you make yourself are not limited. A large file moved to a new path counts as new.
 
 ### auto_fix
 

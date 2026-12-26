@@ -72,6 +72,9 @@ func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, re
 	if err != nil {
 		return fmt.Errorf("inspect %s agent commits: %w", stepName, err)
 	}
+	if err := refuseLargeAgentCommits(sctx, anchor, head, chain); err != nil {
+		return err
+	}
 	message, err := render()
 	if err != nil {
 		return err
