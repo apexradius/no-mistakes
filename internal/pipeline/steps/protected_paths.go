@@ -32,7 +32,7 @@ func stagePipelineChanges(sctx *pipeline.StepContext) error {
 				return &pipeline.ProtectedPathError{Path: file, Rule: pattern}
 			}
 		}
-		if err := refuseLargeNewFile(sctx, entry[:2], file); err != nil {
+		if err := refuseLargeFile(sctx, file); err != nil {
 			return err
 		}
 	}

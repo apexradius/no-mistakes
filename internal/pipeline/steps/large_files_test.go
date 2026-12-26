@@ -44,7 +44,7 @@ func requireLargeFileRefusal(t *testing.T, err error, name string) {
 	}
 }
 
-func TestLargeNewFile_AllAutomaticCommitPathsRefuseWithoutMutation(t *testing.T) {
+func TestLargeFile_AllAutomaticCommitPathsRefuseWithoutMutation(t *testing.T) {
 	t.Parallel()
 	for _, caller := range []struct {
 		name string
@@ -86,7 +86,7 @@ func TestLargeNewFile_AllAutomaticCommitPathsRefuseWithoutMutation(t *testing.T)
 	}
 }
 
-func TestLargeNewFile_Staging(t *testing.T) {
+func TestLargeFile_Staging(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -104,15 +104,27 @@ func TestLargeNewFile_Staging(t *testing.T) {
 			gitCmd(t, dir, "add", "big.bin")
 			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
 		}, true},
-		{"tracked_file_modified", func(t *testing.T, dir string) {
+		{"small_tracked_file_grows_over_limit", func(t *testing.T, dir string) {
 			writeSparseFile(t, dir, "big.bin", 10)
 			gitCmd(t, dir, "add", "big.bin")
 			gitCmd(t, dir, "commit", "-m", "author adds asset")
 			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
+		}, true},
+		{"tracked_file_already_over_limit", func(t *testing.T, dir string) {
+			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
+			gitCmd(t, dir, "add", "big.bin")
+			gitCmd(t, dir, "commit", "-m", "author adds large asset")
+			writeSparseFile(t, dir, "big.bin", testFiftyMiB+2)
 		}, false},
+		{"lfs_attribute_without_lfs_filter", func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.bin filter=lfs\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
+		}, true},
 		{"lfs_pointer", func(t *testing.T, dir string) {
 			// A clean filter that stores a short pointer, as Git LFS does.
-			gitCmd(t, dir, "config", "filter.lfs.clean", "echo pointer")
+			gitCmd(t, dir, "config", "filter.lfs.clean", "cat >/dev/null; echo pointer")
 			if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.bin filter=lfs\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +154,7 @@ func TestLargeNewFile_Staging(t *testing.T) {
 	}
 }
 
-func TestLargeNewFile_AgentCommitIsRefusedEvenAfterItDeletesTheFile(t *testing.T) {
+func TestLargeFile_AgentCommitIsRefusedEvenAfterItDeletesTheFile(t *testing.T) {
 	t.Parallel()
 	for _, deleted := range []bool{false, true} {
 		name := "kept"
@@ -180,6 +192,42 @@ func TestLargeNewFile_AgentCommitIsRefusedEvenAfterItDeletesTheFile(t *testing.T
 			}
 			if got := gitCmd(t, dir, "show", "HEAD:fix.txt"); got != "fix" {
 				t.Errorf("retry lost the fix: %q", got)
+			}
+		})
+	}
+}
+
+func TestLargeFile_AgentCommitChainGrowth(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		sizes   []int64
+		author  int64
+		blocked bool
+	}{
+		{"small_file_grown_in_later_commit", []int64{10, testFiftyMiB + 1}, 0, true},
+		{"author_file_already_over_limit", []int64{testFiftyMiB + 2}, testFiftyMiB + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			if tc.author > 0 {
+				writeSparseFile(t, dir, "big.bin", tc.author)
+				gitCmd(t, dir, "add", "-A")
+				gitCmd(t, dir, "commit", "-m", "author asset")
+				headSHA = gitCmd(t, dir, "rev-parse", "HEAD")
+			}
+			sctx := newTestContextWithDBRecords(t, &mockAgent{}, dir, baseSHA, headSHA, config.Commands{})
+			for _, size := range tc.sizes {
+				writeSparseFile(t, dir, "big.bin", size)
+				gitCmd(t, dir, "add", "-A")
+				gitCmd(t, dir, "commit", "-m", "agent commit")
+			}
+			err := commitAgentFixes(sctx, types.StepTest, "fix tests", "")
+			if tc.blocked {
+				requireLargeFileRefusal(t, err, "big.bin")
+			} else if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
