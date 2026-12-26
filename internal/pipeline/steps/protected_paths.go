@@ -42,27 +42,29 @@ func stagePipelineChanges(sctx *pipeline.StepContext) error {
 	if err := refuseUnfinishedGitOperation(sctx); err != nil {
 		return err
 	}
-	if len(sctx.Config.ProtectedPaths) > 0 {
-		// Disable renames so both source and destination are checked, and list
-		// individual untracked files so a protected path inside a new directory
-		// cannot hide behind the directory entry. NULs preserve unusual names.
-		status, err := stepGitRunRaw(sctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
-		if err != nil {
-			return fmt.Errorf("check protected_paths: %w", err)
+	// Disable renames so both source and destination are checked, and list
+	// individual untracked files so a protected path or a large file inside a new
+	// directory cannot hide behind the directory entry. NULs preserve unusual
+	// names.
+	status, err := stepGitRunRaw(sctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
+	if err != nil {
+		return fmt.Errorf("check protected_paths and file sizes: %w", err)
+	}
+	for _, entry := range strings.Split(strings.TrimSuffix(status, "\x00"), "\x00") {
+		if entry == "" {
+			continue
 		}
-		for _, entry := range strings.Split(strings.TrimSuffix(status, "\x00"), "\x00") {
-			if entry == "" {
-				continue
+		if len(entry) < 4 || entry[2] != ' ' {
+			return fmt.Errorf("check protected_paths and file sizes: invalid git status entry %q", entry)
+		}
+		file := entry[3:]
+		for _, pattern := range sctx.Config.ProtectedPaths {
+			if matchIgnorePattern(file, pattern) {
+				return &pipeline.ProtectedPathError{Path: file, Rule: pattern}
 			}
-			if len(entry) < 4 || entry[2] != ' ' {
-				return fmt.Errorf("check protected_paths: invalid git status entry %q", entry)
-			}
-			file := entry[3:]
-			for _, pattern := range sctx.Config.ProtectedPaths {
-				if matchIgnorePattern(file, pattern) {
-					return &pipeline.ProtectedPathError{Path: file, Rule: pattern}
-				}
-			}
+		}
+		if err := refuseLargeFile(sctx, file); err != nil {
+			return err
 		}
 	}
 	if _, err := stepGitRun(sctx, "add", "-A"); err != nil {
