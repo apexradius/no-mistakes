@@ -7,7 +7,7 @@ Fork of [kunchenguid/no-mistakes](https://github.com/kunchenguid/no-mistakes) (M
 - `.github/workflows/apex-release.yml` (fork-only): manual release. Builds unsigned darwin and linux binaries with no telemetry endpoint compiled in, then publishes them with `checksums.txt`.
 - `.github/workflows/ci.yml`: no macOS matrix row. This fork never gets a hosted arm64 Mac runner, and Intel runners run about 4x slower than upstream's time limits allow.
 - `workflow_ci_test.go`: the expected CI matrix leaves out macOS to match.
-- `internal/pipeline/steps/large_files.go` (fork-only) and its two callers: pipeline commits refuse new files over 50 MiB.
+- `internal/pipeline/steps/large_files.go` (fork-only) and its two callers: pipeline commits refuse to add or grow a file past 50 MiB.
 - Upstream's `release.yml`, `publish-channels.yml`, `docs.yml` and `no-mistakes-required.yml` are disabled in repository settings, not edited. They depend on upstream's signing secrets, channels, Pages site and PR gate.
 
 ## Release checklist
