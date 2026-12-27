@@ -65,12 +65,16 @@ func conformAgentCommits(sctx *pipeline.StepContext, stepName types.StepName, re
 	}
 	if !descends {
 		// A rebase rewrote history instead of extending the recorded head. That
-		// is not the agent adding commits; continuity checks own that case.
-		return nil
+		// is not the agent adding commits; continuity checks own that case. The
+		// file size limit still applies.
+		return refuseLargeRebasedCommits(sctx, anchor, head)
 	}
 	chain, err := agentCommitChain(sctx, anchor, head)
 	if err != nil {
 		return fmt.Errorf("inspect %s agent commits: %w", stepName, err)
+	}
+	if err := refuseLargeAgentCommits(sctx, anchor, chain); err != nil {
+		return err
 	}
 	message, err := render()
 	if err != nil {

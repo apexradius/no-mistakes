@@ -111,12 +111,21 @@ func approvalRefusal(step types.StepName, findingsJSON string) string {
 	return ""
 }
 
+// ProtectedPathError refuses an automatic commit until a person resolves Path.
+// Reason replaces the protected_paths wording for a refusal not caused by a
+// configured rule. Committed marks a refusal of a commit an agent already made,
+// whose head must not be recorded as accepted work.
 type ProtectedPathError struct {
-	Path string
-	Rule string
+	Path      string
+	Rule      string
+	Reason    string
+	Committed bool
 }
 
 func (e *ProtectedPathError) Error() string {
+	if e.Reason != "" {
+		return "refusing automatic commit: " + e.Reason
+	}
 	return fmt.Sprintf("refusing automatic commit: dirty protected path %q matches protected_paths rule %q; index and worktree preserved, inspect and resolve the edit before retrying", e.Path, e.Rule)
 }
 
@@ -126,7 +135,7 @@ func ProtectedPathOutcome(err error) *StepOutcome {
 		return nil
 	}
 	findings, _ := types.MarshalFindingsJSON(types.Findings{
-		Summary: "Automatic commit refused for a protected path",
+		Summary: "Automatic commit refused for a protected path or large file",
 		Items: []types.Finding{{
 			ID:          protectedPathFindingID,
 			Severity:    "error",
