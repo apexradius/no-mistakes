@@ -19,7 +19,7 @@ import (
 // author's and stays allowed.
 const maxPipelineFileBytes = 50 * 1024 * 1024
 
-func largeFileRefusal(file string, size int64) error {
+func largeFileRefusal(file string, size int64) *pipeline.ProtectedPathError {
 	return &pipeline.ProtectedPathError{
 		Path:   file,
 		Reason: fmt.Sprintf("%q is %d MiB, over the %d MiB limit for files added or grown by pipeline commits; remove or ignore it before retrying, or commit it yourself (or with Git LFS) if it belongs in the repository", file, size/(1024*1024), maxPipelineFileBytes/(1024*1024)),
@@ -27,29 +27,42 @@ func largeFileRefusal(file string, size int64) error {
 }
 
 // refuseLargeFile checks one `git status` path before staging, because `git add`
-// alone already writes the content to the shared object store.
-func refuseLargeFile(sctx *pipeline.StepContext, file string) error {
+// alone already writes the content to the shared object store. It reports true
+// for a large file allowed only because Git LFS should store it as a pointer.
+func refuseLargeFile(sctx *pipeline.StepContext, file string) (viaLFS bool, err error) {
 	info, err := os.Lstat(filepath.Join(sctx.WorkDir, filepath.FromSlash(file)))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("check file size: %w", err)
+		return false, fmt.Errorf("check file size: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() <= maxPipelineFileBytes {
-		return nil
+		return false, nil
 	}
 	if fileOverLimitAt(sctx, "HEAD", file) {
-		return nil
+		return false, nil
 	}
 	lfs, err := storedThroughLFS(sctx, file)
 	if err != nil {
-		return fmt.Errorf("check file size: %w", err)
+		return false, fmt.Errorf("check file size: %w", err)
 	}
 	if lfs {
-		return nil
+		return true, nil
 	}
-	return largeFileRefusal(file, info.Size())
+	return false, largeFileRefusal(file, info.Size())
+}
+
+// stageAllWithLFS stages everything while requiring the LFS filter to succeed.
+// Git otherwise stores the full content when an optional filter fails.
+func stageAllWithLFS(sctx *pipeline.StepContext, largeFile string) error {
+	if _, err := stepGitRun(sctx, "-c", "filter.lfs.required=true", "add", "-A"); err != nil {
+		return &pipeline.ProtectedPathError{
+			Path:   largeFile,
+			Reason: fmt.Sprintf("%q is over the %d MiB limit and Git LFS could not store it as a pointer; fix Git LFS or remove the file before retrying: %v", largeFile, maxPipelineFileBytes/(1024*1024), err),
+		}
+	}
+	return nil
 }
 
 // storedThroughLFS reports whether staging file commits only an LFS pointer.
@@ -89,39 +102,46 @@ func gitObjectSize(sctx *pipeline.StepContext, object string) (int64, error) {
 
 // refuseLargeAgentCommits applies the same limit to commits a fix agent made
 // itself. Each commit is checked, not just the final tree, because a file added
-// and later deleted still ships in the branch history.
-func refuseLargeAgentCommits(sctx *pipeline.StepContext, anchor, head string, chain []string) error {
-	omitted, err := stepGitRun(sctx, "rev-list", "--objects", "--filter-print-omitted",
-		fmt.Sprintf("--filter=blob:limit=%d", maxPipelineFileBytes+1), anchor+".."+head)
-	if err != nil {
-		return fmt.Errorf("check agent commit file sizes: %w", err)
-	}
-	large := map[string]bool{}
-	for _, line := range strings.Split(omitted, "\n") {
-		if oid, ok := strings.CutPrefix(strings.TrimSpace(line), "~"); ok {
-			large[oid] = true
-		}
-	}
-	if len(large) == 0 {
-		return nil
-	}
-	for _, sha := range chain {
-		raw, err := stepGitRunRaw(sctx, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-commit-id", "--no-renames", "--diff-filter=d", sha)
+// and later deleted still ships in the branch history. A commit is at fault only
+// for a file it brought over the limit: not one its parent already carried, and
+// not one the author already had at anchor.
+func refuseLargeAgentCommits(sctx *pipeline.StepContext, anchor string, commits []string) error {
+	for _, sha := range commits {
+		tree, err := stepGitRunRaw(sctx, "ls-tree", "-r", "-l", "-z", "--full-tree", sha)
 		if err != nil {
 			return fmt.Errorf("check agent commit file sizes: %w", err)
 		}
-		fields := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
-		for i := 0; i+1 < len(fields); i += 2 {
-			meta := strings.Fields(fields[i])
-			if len(meta) < 5 || !large[meta[3]] || fileOverLimitAt(sctx, anchor, fields[i+1]) {
+		for _, entry := range strings.Split(strings.TrimSuffix(tree, "\x00"), "\x00") {
+			meta, file, ok := strings.Cut(entry, "\t")
+			fields := strings.Fields(meta)
+			if entry == "" || ok && len(fields) == 4 && fields[3] == "-" {
 				continue
 			}
-			size, err := gitObjectSize(sctx, meta[3])
+			if !ok || len(fields) != 4 {
+				return fmt.Errorf("check agent commit file sizes: unexpected tree entry %q", entry)
+			}
+			size, err := strconv.ParseInt(fields[3], 10, 64)
 			if err != nil {
 				return fmt.Errorf("check agent commit file sizes: %w", err)
 			}
-			return largeFileRefusal(fields[i+1], size)
+			if size <= maxPipelineFileBytes || fileOverLimitAt(sctx, anchor, file) || fileOverLimitAt(sctx, sha+"^", file) {
+				continue
+			}
+			refusal := largeFileRefusal(file, size)
+			refusal.Committed = true
+			return refusal
 		}
 	}
 	return nil
+}
+
+// refuseLargeRebasedCommits checks agent commits after a rebase, where the
+// recorded head is no longer an ancestor. Commits any remote-tracking branch
+// already carries are the base's, not the agent's.
+func refuseLargeRebasedCommits(sctx *pipeline.StepContext, anchor, head string) error {
+	out, err := stepGitRun(sctx, "rev-list", "--reverse", head, "--not", anchor, "--remotes")
+	if err != nil {
+		return fmt.Errorf("check agent commit file sizes: %w", err)
+	}
+	return refuseLargeAgentCommits(sctx, anchor, strings.Fields(out))
 }

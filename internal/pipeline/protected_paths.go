@@ -113,11 +113,13 @@ func approvalRefusal(step types.StepName, findingsJSON string) string {
 
 // ProtectedPathError refuses an automatic commit until a person resolves Path.
 // Reason replaces the protected_paths wording for a refusal not caused by a
-// configured rule.
+// configured rule. Committed marks a refusal of a commit an agent already made,
+// whose head must not be recorded as accepted work.
 type ProtectedPathError struct {
-	Path   string
-	Rule   string
-	Reason string
+	Path      string
+	Rule      string
+	Reason    string
+	Committed bool
 }
 
 func (e *ProtectedPathError) Error() string {
