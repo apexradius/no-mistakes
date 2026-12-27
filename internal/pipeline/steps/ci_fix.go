@@ -352,6 +352,9 @@ CI logs:
 	}
 	var refusal *pipeline.ProtectedPathError
 	if errors.As(err, &refusal) {
+		if refusal.Committed {
+			return repair, err
+		}
 		head, recordErr := stepGitHeadSHA(sctx)
 		if recordErr == nil && head != sctx.Run.HeadSHA {
 			_, recordErr = s.recordLocalRepair(sctx, head)

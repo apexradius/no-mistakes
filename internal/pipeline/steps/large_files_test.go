@@ -1,12 +1,15 @@
 package steps
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -130,6 +133,13 @@ func TestLargeFile_Staging(t *testing.T) {
 			}
 			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
 		}, false},
+		{"lfs_filter_that_fails", func(t *testing.T, dir string) {
+			gitCmd(t, dir, "config", "filter.lfs.clean", "false")
+			if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.bin filter=lfs\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeSparseFile(t, dir, "big.bin", testFiftyMiB+1)
+		}, true},
 		{"ignored_file", func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.bin\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -145,6 +155,11 @@ func TestLargeFile_Staging(t *testing.T) {
 			err := stagePipelineChanges(sctx)
 			if tc.blocked {
 				requireLargeFileRefusal(t, err, "big.bin")
+				if got := gitCmd(t, dir, "ls-files", "-s", "big.bin"); strings.Contains(got, "big.bin") {
+					if size := gitCmd(t, dir, "cat-file", "-s", ":big.bin"); size != "10" {
+						t.Errorf("refusal staged the large content: %s bytes", size)
+					}
+				}
 				return
 			}
 			if err != nil {
@@ -230,5 +245,100 @@ func TestLargeFile_AgentCommitChainGrowth(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLargeFile_AgentCommitReusesExistingLargeBlob(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"rename", "copy"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+			dir, baseSHA, _ := setupGitRepo(t)
+			writeSparseFile(t, dir, "old.bin", testFiftyMiB+1)
+			gitCmd(t, dir, "add", "-A")
+			gitCmd(t, dir, "commit", "-m", "author asset")
+			headSHA := gitCmd(t, dir, "rev-parse", "HEAD")
+			sctx := newTestContextWithDBRecords(t, &mockAgent{}, dir, baseSHA, headSHA, config.Commands{})
+			if op == "rename" {
+				gitCmd(t, dir, "mv", "old.bin", "new.bin")
+			} else {
+				writeSparseFile(t, dir, "new.bin", testFiftyMiB+1)
+				gitCmd(t, dir, "add", "new.bin")
+			}
+			gitCmd(t, dir, "commit", "-m", "agent commit")
+			requireLargeFileRefusal(t, commitAgentFixes(sctx, types.StepTest, "fix tests", ""), "new.bin")
+		})
+	}
+}
+
+// A CI refusal normally records the agent's head so staged leftovers can be
+// finished later. A refused commit must not be recorded that way, or an
+// unchanged retry would treat it as accepted and publish it.
+func TestLargeFile_CIRetryKeepsRefusingAnAgentCommit(t *testing.T) {
+	t.Parallel()
+	for _, rebased := range []bool{false, true} {
+		for _, revalidate := range []bool{false, true} {
+			name := "publish"
+			if revalidate {
+				name = "revalidate"
+			}
+			if rebased {
+				name += "_rebased"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				calls := 0
+				f := newCIRepairFixture(t, revalidate, nil)
+				if rebased {
+					gitCmd(t, f.dir, "checkout", "main")
+					if err := os.WriteFile(filepath.Join(f.dir, "feature.txt"), []byte("base change\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					// A large file the base branch already carries is not the agent's.
+					writeSparseFile(t, f.dir, "base-asset.bin", testFiftyMiB+1)
+					gitCmd(t, f.dir, "add", "-A")
+					gitCmd(t, f.dir, "commit", "-m", "advance conflicting base")
+					gitCmd(t, f.dir, "push", "origin", "main")
+					gitCmd(t, f.dir, "checkout", "feature")
+					f.sctx.Env = fakeCIGHMergeable(t, "OPEN", `[]`, "CONFLICTING")
+				}
+				f.sctx.Agent = &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+					calls++
+					if rebased {
+						if _, err := stepGitRun(f.sctx, "rebase", "main"); err == nil {
+							t.Error("fixture rebase must conflict")
+						}
+						if err := os.WriteFile(filepath.Join(f.dir, "feature.txt"), []byte("base change\nresolved feature\n"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						gitCmd(t, f.dir, "add", "feature.txt")
+						gitCmd(t, f.dir, "-c", "core.editor=true", "rebase", "--continue")
+					}
+					writeSparseFile(t, f.dir, "disk.img", testFiftyMiB+1)
+					gitCmd(t, f.dir, "add", "-A")
+					gitCmd(t, f.dir, "commit", "-m", "agent repair")
+					return &agent.Result{Output: json.RawMessage(`{"summary":"repair CI","code_change_needed":true,"findings":[],"tested":["go test ./..."],"testing_summary":"re-verified the repaired behaviour","artifacts":[],"scenarios":[{"name":"the repaired behaviour works for a user","result":"pass","live":true,"evidence":"go test ./...","reason":""}],"verdict":"go"}`)}, nil
+				}}
+				requireRefused := func(stage string) *pipeline.StepOutcome {
+					t.Helper()
+					outcome, err := f.run(t)
+					if err != nil || outcome == nil || !pipeline.HasProtectedPathRefusal(outcome.Findings) || !strings.Contains(outcome.Findings, "disk.img") {
+						t.Fatalf("%s did not refuse disk.img: %+v, %v", stage, outcome, err)
+					}
+					if f.sctx.Run.HeadSHA != f.headSHA || f.remoteHead(t) != f.headSHA {
+						t.Fatalf("%s accepted the refused commit: recorded=%s remote=%s", stage, f.sctx.Run.HeadSHA, f.remoteHead(t))
+					}
+					return outcome
+				}
+				outcome := requireRefused("repair")
+				persistCIRefusal(t, f, outcome)
+				f.sctx.Fixing = true
+				f.sctx.PreviousFindings = outcome.Findings
+				requireRefused("unchanged retry")
+				if calls != 1 {
+					t.Fatalf("retry reran the fixer: %d calls", calls)
+				}
+			})
+		}
 	}
 }

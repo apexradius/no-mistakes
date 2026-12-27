@@ -19,6 +19,7 @@ func stagePipelineChanges(sctx *pipeline.StepContext) error {
 	if err != nil {
 		return fmt.Errorf("check protected_paths and file sizes: %w", err)
 	}
+	lfsFile := ""
 	for _, entry := range strings.Split(strings.TrimSuffix(status, "\x00"), "\x00") {
 		if entry == "" {
 			continue
@@ -32,11 +33,19 @@ func stagePipelineChanges(sctx *pipeline.StepContext) error {
 				return &pipeline.ProtectedPathError{Path: file, Rule: pattern}
 			}
 		}
-		if err := refuseLargeFile(sctx, file); err != nil {
+		viaLFS, err := refuseLargeFile(sctx, file)
+		if err != nil {
 			return err
 		}
+		if viaLFS {
+			lfsFile = file
+		}
 	}
-	if _, err := stepGitRun(sctx, "add", "-A"); err != nil {
+	if lfsFile != "" {
+		if err := stageAllWithLFS(sctx, lfsFile); err != nil {
+			return err
+		}
+	} else if _, err := stepGitRun(sctx, "add", "-A"); err != nil {
 		return err
 	}
 	return unstageSubmodulePointerMoves(sctx)
